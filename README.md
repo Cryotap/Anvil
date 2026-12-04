@@ -51,3 +51,8 @@ A file with just one language object (no `languages` list) works too.
 - **Merge tool.** Connections has a Resolve conflicts button. For each file changed on both sides you can keep yours, use GitHub's, or run an automatic three-way merge. Overlaps get `<<<<<<<` / `=======` / `>>>>>>>` markers. In the editor, More has Next conflict and keep mine / theirs / both for the block at the cursor. Push refuses files that still contain markers.
 - **Connect with GitHub (no token to paste).** Uses GitHub's device flow: the code is copied, you approve it on github.com, and the app signs in. This needs the Client ID of a GitHub OAuth App with Device Flow enabled (github.com/settings/developers). Either paste it once in the app, or add it as the repository secret `GH_CLIENT_ID` so it is built in. The Client ID is public, there is no secret in the app. Pasting a token still works.
 - **Temporary PHP and Node servers:** not in this version yet.
+
+## v0.3
+
+- **Projects folder.** On Android 11+ Anvil asks for All files access and then keeps projects in `Documents/AnvilRepos`. Existing projects are moved there. Without the permission (or on Android 10) they stay in the app's private storage. The Projects menu shows which one is in use.
+- **Import.** Projects menu: Import files (several at once, into the open project) and Import folder (as a new project or into the open project). `.git`, `node_modules` and similar folders are skipped.

@@ -79,6 +79,10 @@ class Prefs(ctx: Context) {
         get() = sp.getString("php_url", "") ?: ""
         set(v) { sp.edit().putString("php_url", v.trim()).apply() }
 
+    var storageAsked: Boolean
+        get() = sp.getBoolean("storage_asked", false)
+        set(v) { sp.edit().putBoolean("storage_asked", v).apply() }
+
     var currentProject: String
         get() = sp.getString("current_project", "") ?: ""
         set(v) { sp.edit().putString("current_project", v).apply() }

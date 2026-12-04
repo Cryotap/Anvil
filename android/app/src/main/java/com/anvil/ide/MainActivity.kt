@@ -97,6 +97,7 @@ class MainActivity : Activity(), IdeHost {
         nav = buildNav()
         root.addView(nav, lp(MATCH, WRAP))
         setContentView(root)
+        root.post { askStorage() }
         root.watchInsets { l, t, r, bt ->
             root.setPadding(l, t, r, bt)
             nav.visibility = if (bt > dp(160)) View.GONE else View.VISIBLE
@@ -308,11 +309,17 @@ class MainActivity : Activity(), IdeHost {
         val cur = currentProject
         val items = ArrayList<String>(list)
         items.add("＋ " + T.s("new_project"))
+        items.add(T.s("import_files"))
+        items.add(T.s("import_folder"))
+        items.add(T.s("storage_location") + ": " + projects.location())
         if (cur != null) { items.add(T.s("rename_project")); items.add(T.s("delete_project")) }
         Dialogs.choose(this, T.s("projects"), items, list.indexOf(cur)) { i ->
             when {
                 i < list.size -> openProject(list[i])
                 i == list.size -> newProject()
+                i == list.size + 1 -> pickImport(false)
+                i == list.size + 2 -> pickImport(true)
+                i == list.size + 3 -> storageInfo()
                 items[i] == T.s("rename_project") -> Dialogs.prompt(this, T.s("rename_project"), T.s("project_name"), cur ?: "", T.s("rename")) { n ->
                     flushOpenFiles()
                     if (projects.rename(cur!!, n)) { prefs.currentProject = n; openProject(n) } else toast(T.s("bad_name"))
@@ -657,6 +664,86 @@ class MainActivity : Activity(), IdeHost {
         docs.getOrNull(active)?.let { editor.lang = it.lang; langChip.text = langName(it.lang) }
     }
 
+    // ---- storage + import ----------------------------------------------------------------------------
+    private var importFolder = false
+
+    private fun askStorage() {
+        if (Build.VERSION.SDK_INT < 30 || projects.canUseShared() || prefs.storageAsked) return
+        prefs.storageAsked = true
+        Dialogs.confirm(this, T.s("storage_location"), T.s("storage_ask"), T.s("allow")) { openStorageSettings() }
+    }
+
+    private fun storageInfo() {
+        if (projects.usingShared()) { Dialogs.message(this, T.s("storage_location"), T.f("storage_in", projects.location())); return }
+        if (Build.VERSION.SDK_INT < 30) { Dialogs.message(this, T.s("storage_location"), T.s("storage_old")); return }
+        Dialogs.confirm(this, T.s("storage_location"), T.s("storage_ask"), T.s("allow")) { openStorageSettings() }
+    }
+
+    private fun openStorageSettings() {
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            try { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } catch (e2: Exception) { toast(T.s("storage_old")) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::projects.isInitialized && ::tree.isInitialized && projects.refreshRoot()) {
+            flushOpenFiles()
+            val cur = prefs.currentProject
+            val next = if (cur.isNotEmpty() && projects.dir(cur).isDirectory) cur else projects.list().firstOrNull()
+            if (next != null) openProject(next) else { closeAllDocs(save = false); tree.setProject(null); titleView.text = "Anvil"; showTab("files") }
+            toast(T.f("storage_in", projects.location()))
+        }
+    }
+
+    private fun pickImport(folder: Boolean) {
+        importFolder = folder
+        val i = if (folder) Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        else Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true) }
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, if (folder) REQ_IMPORT_FOLDER else REQ_IMPORT_FILES)
+    }
+
+    private fun runImport(work: () -> Importer.Stats, after: () -> Unit) {
+        toast(T.s("importing"))
+        Thread {
+            val st = try { work() } catch (e: Exception) { null }
+            Handler(Looper.getMainLooper()).post {
+                after()
+                toast(if (st == null) T.s("import_failed") else T.f("imported_n", st.files, st.skipped))
+            }
+        }.start()
+    }
+
+    private fun importFilesInto(uris: List<android.net.Uri>) {
+        val p = currentProject
+        if (p == null) { toast(T.s("git_need_project")); return }
+        runImport({ Importer.files(this, uris, projects.dir(p)) }) { tree.refresh() }
+    }
+
+    private fun importTree(uri: android.net.Uri) {
+        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) { }
+        val folder = Importer.treeName(this, uri)
+        val p = currentProject
+        val asNew = {
+            val name = projects.uniqueName(folder)
+            runImport({ Importer.tree(this, uri, projects.dir(name)) }) { openProject(name); showTab("files") }
+        }
+        if (p == null) { asNew(); return }
+        Dialogs.choose(this, T.f("import_where", folder), listOf(T.s("import_new_project"), T.f("import_into", p))) { i ->
+            if (i == 0) asNew()
+            else {
+                var sub = java.io.File(projects.dir(p), folder.replace(Regex("[/\\\\]"), "_").ifBlank { "Imported" })
+                var n = 2
+                while (sub.exists()) { sub = java.io.File(projects.dir(p), "$folder ($n)"); n++ }
+                val target = sub
+                runImport({ Importer.tree(this, uri, target) }) { tree.refresh() }
+            }
+        }
+    }
+
     private fun pickPluginFile() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }
         @Suppress("DEPRECATION")
@@ -667,7 +754,16 @@ class MainActivity : Activity(), IdeHost {
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(req, res, data)
-        if (req != REQ_PLUGIN || res != RESULT_OK) return
+        if (res != RESULT_OK) return
+        if (req == REQ_IMPORT_FILES) {
+            val list = ArrayList<android.net.Uri>()
+            data?.clipData?.let { c -> for (k in 0 until c.itemCount) list.add(c.getItemAt(k).uri) }
+            if (list.isEmpty()) data?.data?.let { list.add(it) }
+            if (list.isNotEmpty()) importFilesInto(list)
+            return
+        }
+        if (req == REQ_IMPORT_FOLDER) { data?.data?.let { importTree(it) }; return }
+        if (req != REQ_PLUGIN) return
         val uri = data?.data ?: return
         try {
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
@@ -709,5 +805,5 @@ class MainActivity : Activity(), IdeHost {
         if (::js.isInitialized) js.finish()
     }
 
-    companion object { const val REQ_PLUGIN = 11 }
+    companion object { const val REQ_PLUGIN = 11; const val REQ_IMPORT_FILES = 12; const val REQ_IMPORT_FOLDER = 13 }
 }

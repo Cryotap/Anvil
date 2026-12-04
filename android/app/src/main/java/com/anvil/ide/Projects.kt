@@ -1,13 +1,52 @@
 package com.anvil.ide
 
 import android.content.Context
+import android.os.Build
+import android.os.Environment
 import java.io.File
 
-/** Projects are plain folders in the app's private storage: files/projects/<name>/. */
+/**
+ * Projects are plain folders. With "All files access" they live in Documents/AnvilRepos on internal storage,
+ * otherwise (or on Android 10) in the app's private storage: files/projects/<name>/.
+ */
 class Projects(ctx: Context) {
-    val root: File = File(ctx.applicationContext.filesDir, "projects").apply { mkdirs() }
+    private val privateRoot: File = File(ctx.applicationContext.filesDir, "projects").apply { mkdirs() }
+    var root: File = privateRoot
+        private set
     /** Sync bookkeeping (linked repo, last synced tree) kept outside the project so it never gets pushed. */
     val metaDir: File = File(ctx.applicationContext.filesDir, "meta").apply { mkdirs() }
+
+    private fun sharedRoot() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "AnvilRepos")
+
+    fun canUseShared(): Boolean = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
+    fun usingShared(): Boolean = root != privateRoot
+    fun location(): String = if (usingShared()) "Documents/AnvilRepos" else "App storage"
+
+    init { refreshRoot() }
+
+    /** Picks the projects folder from the current permission. Moves older private projects over. True when the folder changed. */
+    fun refreshRoot(): Boolean {
+        val want = if (canUseShared()) sharedRoot().also { it.mkdirs() }.takeIf { it.isDirectory && it.canWrite() } ?: privateRoot else privateRoot
+        if (want == root) return false
+        root = want
+        if (want != privateRoot) {
+            for (d in privateRoot.listFiles() ?: emptyArray()) {
+                if (!d.isDirectory) continue
+                val t = File(want, d.name)
+                if (t.exists()) continue
+                try { if (d.copyRecursively(t, false)) d.deleteRecursively() else t.deleteRecursively() } catch (e: Exception) { t.deleteRecursively() }
+            }
+        }
+        return true
+    }
+
+    fun uniqueName(base: String): String {
+        val b = base.replace(Regex("[/\\\\:*?\"<>|\u0000]"), "_").trim().trimStart('.').ifBlank { "Imported" }.take(50)
+        if (!dir(b).exists()) return b
+        var i = 2
+        while (dir("$b ($i)").exists()) i++
+        return "$b ($i)"
+    }
 
     fun list(): List<String> =
         (root.listFiles() ?: emptyArray()).filter { it.isDirectory }.map { it.name }.sortedBy { it.lowercase() }
