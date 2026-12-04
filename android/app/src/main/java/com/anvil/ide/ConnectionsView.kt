@@ -34,10 +34,25 @@ class ConnectionsView(ctx: Context, private val host: IdeHost) : ScrollView(ctx)
         val acc = card(ctx)
         acc.addView(label(ctx, T.s("git_account"), 16f, pal.text, true))
         if (token.isEmpty()) {
+            val cid = BuildConfig.GH_CLIENT_ID.ifEmpty { prefs.oauthClientId }
+            if (cid.isEmpty()) {
+                acc.addView(label(ctx, T.s("git_client_help"), 12.5f, pal.sub), lp(MATCH, WRAP, t = ctx.dp(6), b = ctx.dp(8)))
+                val cf = field(ctx, T.s("git_client_id"), mono = true)
+                acc.addView(cf, lp(MATCH, WRAP))
+                acc.addView(pill(ctx, T.s("save")) { prefs.oauthClientId = cf.text.toString(); render() }, lp(WRAP, WRAP, t = ctx.dp(10)))
+            } else {
+                acc.addView(pill(ctx, T.s("git_connect")) { connectOAuth(cid) }, lp(WRAP, WRAP, t = ctx.dp(10)))
+                if (BuildConfig.GH_CLIENT_ID.isEmpty()) {
+                    acc.addView(label(ctx, T.s("git_client_id") + ": " + cid, 11.5f, pal.sub).apply {
+                        isClickable = true
+                        setOnClickListener { prefs.oauthClientId = ""; render() }
+                    }, lp(MATCH, WRAP, t = ctx.dp(6)))
+                }
+            }
             val f = field(ctx, T.s("git_token_hint"), password = true, mono = true)
-            acc.addView(label(ctx, T.s("git_token_help"), 12.5f, pal.sub), lp(MATCH, WRAP, t = ctx.dp(6), b = ctx.dp(8)))
+            acc.addView(label(ctx, T.s("git_token_instead"), 12.5f, pal.sub), lp(MATCH, WRAP, t = ctx.dp(14), b = ctx.dp(6)))
             acc.addView(f, lp(MATCH, WRAP))
-            acc.addView(pill(ctx, T.s("git_verify")) { verify(f.text.toString().trim()) }, lp(WRAP, WRAP, t = ctx.dp(10)))
+            acc.addView(pill(ctx, T.s("git_verify"), false) { verify(f.text.toString().trim()) }, lp(WRAP, WRAP, t = ctx.dp(8)))
         } else {
             acc.addView(label(ctx, T.f("git_signed_in", prefs.githubUser.ifEmpty { "GitHub" }), 14f, pal.good), lp(MATCH, WRAP, t = ctx.dp(6), b = ctx.dp(8)))
             acc.addView(pill(ctx, T.s("git_signout"), false) { prefs.githubToken = ""; prefs.githubUser = ""; render() }, lp(WRAP, WRAP))
@@ -77,6 +92,7 @@ class ConnectionsView(ctx: Context, private val host: IdeHost) : ScrollView(ctx)
             pc.addView(r1, lp(WRAP, WRAP, t = ctx.dp(10)))
             val r2 = LinearLayout(ctx)
             r2.addView(pill(ctx, T.s("git_status"), false) { run { gh, sync -> GitSync.Result(sync.status(proj, link)) } }, lp(WRAP, WRAP, r = ctx.dp(8)))
+            r2.addView(pill(ctx, T.s("git_resolve"), false) { resolveFlow(proj, link) }, lp(WRAP, WRAP, r = ctx.dp(8)))
             r2.addView(pill(ctx, T.s("git_unlink"), false) { host.projects.meta(proj).delete(); status.text = ""; render() }, lp(WRAP, WRAP))
             pc.addView(r2, lp(WRAP, WRAP, t = ctx.dp(8)))
         }
@@ -149,6 +165,131 @@ class ConnectionsView(ctx: Context, private val host: IdeHost) : ScrollView(ctx)
                 main.post { busy = false; status.text = T.f("git_error", e.message ?: e.javaClass.simpleName) }
             }
         }
+    }
+
+    @Volatile private var cancelled = false
+
+    private fun connectOAuth(clientId: String) {
+        if (busy) return
+        busy = true
+        status.text = T.s("git_working")
+        io.execute {
+            try {
+                val code = GitHubAuth.start(clientId)
+                main.post { showCode(clientId, code) }
+            } catch (e: Exception) {
+                main.post { busy = false; status.text = T.f("git_error", e.message ?: e.javaClass.simpleName) }
+            }
+        }
+    }
+
+    private fun showCode(clientId: String, code: GitHubAuth.Code) {
+        val ctx = context
+        cancelled = false
+        status.text = ""
+        try {
+            (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                .setPrimaryClip(android.content.ClipData.newPlainText("GitHub code", code.userCode))
+        } catch (e: Exception) { }
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER_HORIZONTAL }
+        col.addView(label(ctx, T.s("git_oauth_step"), 13.5f, pal.sub))
+        col.addView(mono(ctx, code.userCode, 30f, pal.accent).apply { gravity = android.view.Gravity.CENTER; setTextIsSelectable(true); setPadding(0, ctx.dp(14), 0, ctx.dp(14)) }, lp(MATCH, WRAP))
+        col.addView(pill(ctx, T.s("git_open_github")) {
+            try { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(code.uri)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) { host.toast(code.uri) }
+        }, lp(WRAP, WRAP))
+        val dlg = Dialogs.custom(ctx, T.s("git_connect"), col)
+        dlg.setOnDismissListener { cancelled = true; busy = false }
+        io.execute {
+            var interval = code.interval.coerceAtLeast(1)
+            val end = System.currentTimeMillis() + code.expiresIn * 1000L
+            while (!cancelled && System.currentTimeMillis() < end) {
+                try { Thread.sleep(interval * 1000L) } catch (e: InterruptedException) { return@execute }
+                if (cancelled) return@execute
+                try {
+                    val r = GitHubAuth.poll(clientId, code.deviceCode)
+                    if (r == "slow") { interval += 5; continue }
+                    if (r.isNotEmpty()) {
+                        val login = GitHub(r).user()
+                        main.post { host.prefs.githubToken = r; host.prefs.githubUser = login; dlg.dismiss(); render() }
+                        return@execute
+                    }
+                } catch (e: Exception) {
+                    main.post { dlg.dismiss(); status.text = T.f("git_error", e.message ?: e.javaClass.simpleName) }
+                    return@execute
+                }
+            }
+            main.post { if (dlg.isShowing) dlg.dismiss() }
+        }
+    }
+
+    private fun resolveFlow(proj: String, link: GitLink) {
+        val gh = requireToken() ?: return
+        if (busy) return
+        busy = true
+        host.flushOpenFiles()
+        status.text = T.s("git_working")
+        io.execute {
+            try {
+                val list = GitSync(gh, host.projects).conflicts(proj, link)
+                main.post {
+                    busy = false
+                    status.text = ""
+                    if (list.isEmpty()) status.text = T.s("git_no_conflicts")
+                    else Dialogs.choose(context, T.s("git_resolve") + " (" + list.size + ")", list.map { it.path }) { i -> openMerge(proj, link, list[i]) }
+                }
+            } catch (e: Exception) { main.post { busy = false; status.text = T.f("git_error", e.message ?: "") } }
+        }
+    }
+
+    private fun openMerge(proj: String, link: GitLink, c: GitSync.Conflict) {
+        val gh = requireToken() ?: return
+        busy = true
+        status.text = T.s("git_working")
+        io.execute {
+            try {
+                val p = GitSync(gh, host.projects).preview(proj, link, c)
+                main.post { busy = false; status.text = ""; showMerge(proj, link, p) }
+            } catch (e: Exception) { main.post { busy = false; status.text = T.f("git_error", e.message ?: "") } }
+        }
+    }
+
+    private fun showMerge(proj: String, link: GitLink, p: GitSync.MergePreview) {
+        val ctx = context
+        val c = p.conflict
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(mono(ctx, c.path, 13f, pal.text))
+        val info = when {
+            c.remoteSha == null -> T.s("git_remote_deleted")
+            c.localSha == null -> T.s("git_local_deleted")
+            p.merged != null -> T.f("git_merge_info", p.sections)
+            else -> T.s("git_binary_conflict")
+        }
+        col.addView(label(ctx, info, 13.5f, pal.sub), lp(MATCH, WRAP, t = ctx.dp(8)))
+        fun apply(dlg: android.app.Dialog, choice: String) {
+            dlg.dismiss()
+            val gh = requireToken() ?: return
+            busy = true
+            io.execute {
+                try {
+                    GitSync(gh, host.projects).resolve(proj, link, p, choice)
+                    main.post {
+                        busy = false
+                        host.onProjectFilesChanged()
+                        status.text = T.s("git_resolved") + ": " + c.path
+                        if (choice == "merge") {
+                            host.openInEditor(c.path)
+                            host.toast(T.s(if (p.sections > 0) "git_marked" else "git_merged_clean"))
+                        }
+                        render()
+                    }
+                } catch (e: Exception) { main.post { busy = false; status.text = T.f("git_error", e.message ?: "") } }
+            }
+        }
+        val extras = ArrayList<Pair<String, (android.app.Dialog) -> Unit>>()
+        extras.add(T.s("git_keep_mine") to { d: android.app.Dialog -> apply(d, "mine") })
+        extras.add(T.s("git_use_theirs") to { d: android.app.Dialog -> apply(d, "theirs") })
+        if (p.merged != null) extras.add(T.s("git_merge_mark") to { d: android.app.Dialog -> apply(d, "merge") })
+        Dialogs.custom(ctx, T.s("git_resolve"), col, *extras.toTypedArray())
     }
 
     private fun clone(text: String) {

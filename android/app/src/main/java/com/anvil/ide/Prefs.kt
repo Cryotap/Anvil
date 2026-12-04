@@ -91,6 +91,11 @@ class Prefs(ctx: Context) {
         get() = Secrets.decrypt(sp.getString("gh_token", "") ?: "")
         set(v) { sp.edit().putString("gh_token", if (v.isEmpty()) "" else Secrets.encrypt(v)).apply() }
 
+    /** Client ID of a GitHub OAuth App (device flow). Not a secret. */
+    var oauthClientId: String
+        get() = sp.getString("oauth_client_id", "") ?: ""
+        set(v) { sp.edit().putString("oauth_client_id", v.trim()).apply() }
+
     var githubUser: String
         get() = sp.getString("gh_user", "") ?: ""
         set(v) { sp.edit().putString("gh_user", v).apply() }

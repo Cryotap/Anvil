@@ -45,3 +45,9 @@ A file with just one language object (no `languages` list) works too.
 ## Layout
 - `src/` Rust core: `lang` (language definitions + plugins), `lex` (highlighter), `fmt` (Reformat), `json`, `sha1` (git blob ids), `sync` (three-way plans, path safety), `lib.rs` (JNI). `cargo test --lib` runs 23 tests.
 - `android/app/src/main/java/com/anvil/ide/`: `MainActivity`, `CodeEditor`, `FileTreeView`, `TerminalView`, `PreviewView` + `PreviewServer`, `JsRunner`, `ConnectionsView` + `GitHub`, `SettingsView`, `Plugins`, `I18n`/`Extra` (strings), `Prefs`, `Projects`, `Theme`, `Ui`, `Native`.
+
+## v0.2
+
+- **Merge tool.** Connections has a Resolve conflicts button. For each file changed on both sides you can keep yours, use GitHub's, or run an automatic three-way merge. Overlaps get `<<<<<<<` / `=======` / `>>>>>>>` markers. In the editor, More has Next conflict and keep mine / theirs / both for the block at the cursor. Push refuses files that still contain markers.
+- **Connect with GitHub (no token to paste).** Uses GitHub's device flow: the code is copied, you approve it on github.com, and the app signs in. This needs the Client ID of a GitHub OAuth App with Device Flow enabled (github.com/settings/developers). Either paste it once in the app, or add it as the repository secret `GH_CLIENT_ID` so it is built in. The Client ID is public, there is no secret in the app. Pasting a token still works.
+- **Temporary PHP and Node servers:** not in this version yet.

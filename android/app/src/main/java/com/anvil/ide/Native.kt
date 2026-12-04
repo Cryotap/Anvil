@@ -35,5 +35,7 @@ object Native {
     @JvmStatic external fun safePath(path: String): String
     /** True for paths that are never synced (.git, node_modules, build output, ...). */
     @JvmStatic external fun isIgnored(path: String): Boolean
+    /** Three-way merge: "<number of conflicts>\n<merged text with markers>", or "-1" if too large. */
+    @JvmStatic external fun merge3(base: String, ours: String, theirs: String): String
     @JvmStatic external fun version(): String
 }

@@ -598,22 +598,33 @@ class MainActivity : Activity(), IdeHost {
     }
 
     private fun moreMenu() {
-        val items = listOf(T.s("find"), T.s("comment"), T.s("indent"), T.s("outdent"), T.s("goto_line"), T.s("undo"), T.s("redo"), T.s("save"), T.s("split"))
-        Dialogs.choose(this, T.s("more"), items) { i ->
-            val d = docs.getOrNull(active)
-            if (d == null && i < 8) { toast(T.s("no_file_open")); return@choose }
-            when (i) {
-                0 -> findDialog()
-                1 -> if (!editor.toggleComment(Native.commentToken(d!!.lang))) toast(T.s("no_comment"))
-                2 -> editor.indentSelection(false)
-                3 -> editor.indentSelection(true)
-                4 -> Dialogs.prompt(this, T.s("goto_line"), T.s("line_hint"), "", T.s("ok")) { editor.gotoLine(it.toIntOrNull() ?: 1) }
-                5 -> editor.undo()
-                6 -> editor.redo()
-                7 -> { flushOpenFiles(); toast(T.s("saved")) }
-                8 -> { toggleSplit(); showTab("editor") }
-            }
+        val d = docs.getOrNull(active)
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        if (d != null && editor.conflictCount() > 0) {
+            items.add(T.s("next_conflict") to { editor.nextConflict() })
+            items.add(T.s("keep_mine_block") to { editor.resolveConflict(0) })
+            items.add(T.s("keep_theirs_block") to { editor.resolveConflict(1) })
+            items.add(T.s("keep_both_block") to { editor.resolveConflict(2) })
         }
+        items.add(T.s("find") to { findDialog() })
+        items.add(T.s("comment") to { if (!editor.toggleComment(Native.commentToken(d!!.lang))) toast(T.s("no_comment")) })
+        items.add(T.s("indent") to { editor.indentSelection(false) })
+        items.add(T.s("outdent") to { editor.indentSelection(true) })
+        items.add(T.s("goto_line") to { Dialogs.prompt(this, T.s("goto_line"), T.s("line_hint"), "", T.s("ok")) { editor.gotoLine(it.toIntOrNull() ?: 1) } })
+        items.add(T.s("undo") to { editor.undo() })
+        items.add(T.s("redo") to { editor.redo() })
+        items.add(T.s("save") to { flushOpenFiles(); toast(T.s("saved")) })
+        items.add(T.s("split") to { toggleSplit(); showTab("editor") })
+        Dialogs.choose(this, T.s("more"), items.map { it.first }) { i ->
+            val label = items[i].first
+            if (d == null && label != T.s("split")) { toast(T.s("no_file_open")); return@choose }
+            items[i].second()
+        }
+    }
+
+    override fun openInEditor(rel: String) {
+        openFile(rel)
+        showTab("editor")
     }
 
     private fun findDialog() {

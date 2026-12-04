@@ -13,6 +13,8 @@ interface IdeHost {
     /** Switches to (and opens) a project that already exists on disk. */
     fun openProject(name: String)
     fun toast(msg: String)
+    /** Opens a project file in the editor and switches to it. */
+    fun openInEditor(rel: String)
     /** Switches to a bottom tab: "files", "editor", "terminal", "preview", "connections". */
     fun showTab(id: String)
     /** Prints a line into the terminal (used by Run). */

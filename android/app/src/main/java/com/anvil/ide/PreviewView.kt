@@ -17,9 +17,9 @@ import android.widget.TextView
 /** The website preview: a WebView pointed at the local project server (or at your PHP server). */
 class PreviewView(ctx: Context, private val host: IdeHost) : LinearLayout(ctx) {
     private val server = PreviewServer { host.currentProject?.let { host.projects.dir(it) } }
-    private val web: WebView
-    private val urlText: TextView
-    private val note: TextView
+    private lateinit var web: WebView
+    private lateinit var urlText: TextView
+    private lateinit var note: TextView
     private var entry: String? = null
 
     init {

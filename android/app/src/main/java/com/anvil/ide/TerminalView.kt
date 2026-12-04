@@ -27,7 +27,7 @@ class TerminalView(ctx: Context, private val prefs: Prefs) : LinearLayout(ctx) {
     private val out = SpannableStringBuilder()
     private val outView = mono(ctx, "", 12.5f, pal.text).apply { setTextIsSelectable(true); setPadding(ctx.dp(12), ctx.dp(8), ctx.dp(12), ctx.dp(8)) }
     private val scroll = ScrollView(ctx)
-    private val input: EditText
+    private lateinit var input: EditText
     private var proc: Process? = null
     private var stdin: OutputStream? = null
     private var workDir: File = ctx.filesDir

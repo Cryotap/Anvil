@@ -94,6 +94,11 @@ class GitHub(private val token: String) {
         } finally { c.disconnect() }
     }
 
+    fun blob(owner: String, repo: String, sha: String): ByteArray {
+        val j = JSONObject(call("GET", "/repos/$owner/$repo/git/blobs/$sha"))
+        return Base64.decode(j.getString("content").replace("\n", ""), Base64.DEFAULT)
+    }
+
     fun createBlob(owner: String, repo: String, data: ByteArray): String {
         val b = JSONObject().put("content", Base64.encodeToString(data, Base64.NO_WRAP)).put("encoding", "base64")
         return JSONObject(call("POST", "/repos/$owner/$repo/git/blobs", b)).getString("sha")
@@ -181,6 +186,59 @@ class GitSync(private val gh: GitHub, private val projects: Projects) {
     private fun inSync(local: Map<String, String>, remote: Map<String, String>): Map<String, String> =
         local.filter { remote[it.key] == it.value }
 
+    class Conflict(val path: String, val localSha: String?, val remoteSha: String?, val baseSha: String?)
+    class MergePreview(val conflict: Conflict, val remoteBytes: ByteArray?, val merged: String?, val sections: Int)
+
+    /** Files changed on both sides since the last sync. */
+    fun conflicts(project: String, link: GitLink): List<Conflict> {
+        val head = gh.head(link.owner, link.repo, branchOf(link))
+        val remote = head?.let { gh.tree(link.owner, link.repo, it.tree) } ?: emptyMap()
+        val local = localShas(project)
+        val b = treeText(link.base); val l = treeText(local); val r = treeText(remote)
+        val paths = (ops(Native.planPush(b, l, r)) + ops(Native.planPull(b, l, r))).filter { it.first == "conflict" }.map { it.second }.toSortedSet()
+        return paths.map { Conflict(it, local[it], remote[it], link.base[it]) }
+    }
+
+    private fun asText(b: ByteArray?): String? {
+        if (b == null || b.take(4096).any { it.toInt() == 0 }) return null
+        return String(b, Charsets.UTF_8)
+    }
+
+    /** Downloads the other side and prepares an automatic three-way merge when both sides are text. */
+    fun preview(project: String, link: GitLink, c: Conflict): MergePreview {
+        val f = File(projects.dir(project), c.path)
+        val local = if (c.localSha != null && f.isFile) f.readBytes() else null
+        val remote = c.remoteSha?.let { gh.blob(link.owner, link.repo, it) }
+        val base = c.baseSha?.let { try { gh.blob(link.owner, link.repo, it) } catch (e: Exception) { null } }
+        val lt = asText(local)
+        val rt = asText(remote)
+        if (lt != null && rt != null) {
+            val res = Native.merge3(asText(base) ?: "", lt, rt)
+            if (res != "-1") return MergePreview(c, remote, res.substringAfter('\n'), res.substringBefore('\n').toIntOrNull() ?: 0)
+        }
+        return MergePreview(c, remote, null, 0)
+    }
+
+    /** choice: "mine", "theirs" or "merge". Marks the remote version as seen, so a push then sends the result. */
+    fun resolve(project: String, link: GitLink, p: MergePreview, choice: String) {
+        val c = p.conflict
+        val f = File(projects.dir(project), c.path)
+        when (choice) {
+            "theirs" -> if (p.remoteBytes != null) { f.parentFile?.mkdirs(); f.writeBytes(p.remoteBytes) } else f.delete()
+            "merge" -> { f.parentFile?.mkdirs(); f.writeText(p.merged ?: return) }
+        }
+        val base = LinkedHashMap(link.base)
+        if (c.remoteSha != null) base[c.path] = c.remoteSha else base.remove(c.path)
+        link.base = base
+        link.save(projects.meta(project))
+    }
+
+    private fun hasMarkers(f: File): Boolean {
+        if (!f.isFile || f.length() > 2_000_000) return false
+        val t = try { f.readText() } catch (e: Exception) { return false }
+        return Regex("(?m)^<<<<<<< ").containsMatchIn(t) && Regex("(?m)^>>>>>>> ").containsMatchIn(t)
+    }
+
     fun status(project: String, link: GitLink): String {
         val branch = branchOf(link)
         val head = gh.head(link.owner, link.repo, branch)
@@ -262,6 +320,8 @@ class GitSync(private val gh: GitHub, private val projects: Projects) {
         if (conflicts.isNotEmpty()) return Result(T.f("git_conflicts", conflicts.joinToString("\n")), conflicts)
         val work = plan.filter { it.first != "conflict" }.toMutableList()
         if (work.isEmpty()) return Result(T.s("git_up_to_date"))
+        val marked = work.filter { it.first != "del" && hasMarkers(File(dir, it.second)) }.map { it.second }
+        if (marked.isNotEmpty()) return Result(T.f("git_markers", marked.joinToString("\n")), marked, 0)
         val total = work.size
         var parent = head?.commit
         var newBranch = false

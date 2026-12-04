@@ -306,7 +306,7 @@ class CodeEditor(ctx: Context) : EditText(ctx) {
         if (i < 0) i = if (forward) s.indexOf(q, 0, true) else s.lastIndexOf(q, s.length, true)
         if (i < 0) return false
         setSelection(i, i + q.length)
-        bringPointIntoView(i)
+        scrollToOffset(i)
         return true
     }
 
@@ -320,6 +320,31 @@ class CodeEditor(ctx: Context) : EditText(ctx) {
         return n
     }
 
+    private val conflictRe = Regex("(?m)^<<<<<<< [^\\n]*\\n([\\s\\S]*?)^=======\\n([\\s\\S]*?)^>>>>>>> [^\\n]*(?:\\n|\\z)")
+
+    fun conflictCount(): Int = conflictRe.findAll(text.toString()).count()
+
+    fun nextConflict(): Boolean {
+        val s = text.toString()
+        val m = conflictRe.find(s, maxOf(selectionEnd, 0).coerceAtMost(s.length)) ?: conflictRe.find(s, 0) ?: return false
+        setSelection(m.range.first, m.range.last + 1)
+        scrollToOffset(m.range.first)
+        return true
+    }
+
+    /** mode 0 = keep mine, 1 = keep theirs, 2 = keep both. Works on the block at the cursor (or the next one). */
+    fun resolveConflict(mode: Int): Boolean {
+        val s = text.toString()
+        val pos = selectionStart.coerceIn(0, s.length)
+        val m = conflictRe.findAll(s).firstOrNull { pos >= it.range.first && pos <= it.range.last + 1 }
+            ?: conflictRe.find(s, pos) ?: conflictRe.find(s, 0) ?: return false
+        val mine = m.groupValues[1]
+        val theirs = m.groupValues[2]
+        text.replace(m.range.first, m.range.last + 1, when (mode) { 0 -> mine; 1 -> theirs; else -> mine + theirs })
+        setSelection(m.range.first.coerceAtMost(length()))
+        return true
+    }
+
     fun gotoLine(n: Int) {
         val s = text
         var p = 0
@@ -331,7 +356,7 @@ class CodeEditor(ctx: Context) : EditText(ctx) {
             l++
         }
         setSelection(p)
-        bringPointIntoView(p)
+        scrollToOffset(p)
     }
 
     fun cursorLine(): Int = text.substring(0, selectionStart.coerceIn(0, length())).count { it == '\n' } + 1
@@ -425,7 +450,7 @@ class CodeEditor(ctx: Context) : EditText(ctx) {
         }
     }
 
-    private fun bringPointIntoView(off: Int) {
+    private fun scrollToOffset(off: Int) {
         val l = layout ?: return
         val line = l.getLineForOffset(off)
         val y = l.getLineTop(line)

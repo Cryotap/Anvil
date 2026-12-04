@@ -5,6 +5,7 @@ pub mod fmt;
 pub mod json;
 pub mod lang;
 pub mod lex;
+pub mod merge;
 pub mod sha1;
 pub mod sync;
 
@@ -36,6 +37,14 @@ fn fmt_name(f: lang::Fmt) -> &'static str {
         lang::Fmt::Json => "json",
         lang::Fmt::Basic => "basic",
         lang::Fmt::None => "none",
+    }
+}
+
+/// "<conflicts>\n<merged text>", or "-1" when the files are too large to merge here.
+pub fn merge_text(b: &str, o: &str, t: &str) -> String {
+    match merge::merge3(b, o, t, "mine", "theirs") {
+        Some(m) => format!("{}\n{}", m.conflicts, m.text),
+        None => "-1".into(),
     }
 }
 
@@ -157,6 +166,12 @@ pub extern "system" fn Java_com_anvil_ide_Native_safePath(mut env: JNIEnv, _c: J
 pub extern "system" fn Java_com_anvil_ide_Native_isIgnored(mut env: JNIEnv, _c: JClass, p: JString) -> jboolean {
     let p = get(&mut env, &p);
     if sync::is_ignored(&p) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anvil_ide_Native_merge3(mut env: JNIEnv, _c: JClass, b: JString, o: JString, t: JString) -> jstring {
+    let (b, o, t) = (get(&mut env, &b), get(&mut env, &o), get(&mut env, &t));
+    ret(&mut env, &merge_text(&b, &o, &t))
 }
 
 #[no_mangle]
